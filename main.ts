@@ -1,41 +1,66 @@
-// Entry program for make.fun bounty "news-image-20261205".
-// Validates the newspaper front page image held in this repository
-// and writes it, byte for byte, to /output/entry.png.
-// Node 22, standard library only, no network. Deterministic.
+// news-image-20261205 — entry program.
+//
+// Takes the front-page image stored next to this file and hands it to the
+// grader: after a few sanity checks it is copied unchanged to
+// /output/entry.png. The program never touches the network, only reads the
+// one file it ships with, and always produces the same bytes, so running it
+// twice gives the same result twice. Plain Node 22, no dependencies.
 
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const src = join(here, "entry.png");
-const bytes = readFileSync(src);
+// What the bounty allows for the picture.
+const LIMITS = {
+  maxBytes: 1024 * 1024, // 1 MiB
+  maxSide: 1024, // pixels, either side
+};
 
-const MAX_BYTES = 1024 * 1024; // 1 MiB
-const MAX_DIM = 1024;
+// Where the picture goes.
+const OUT_DIR = "/output";
+const OUT_NAME = "entry.png";
 
-function fail(msg) {
-  console.error("entry validation failed: " + msg);
+// The eight bytes every PNG starts with.
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function abort(reason) {
+  console.error(`entry rejected: ${reason}`);
   process.exit(1);
 }
 
-if (bytes.length === 0 || bytes.length > MAX_BYTES) {
-  fail("image size out of range: " + bytes.length);
+// Pull width and height out of the IHDR chunk. They sit as big-endian
+// 32-bit numbers at byte offsets 16 and 20 of any PNG file.
+function pngSize(buf) {
+  if (buf.length < 24) abort("file too short to hold a PNG header");
+  if (!buf.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+    abort("not a PNG file (bad magic bytes)");
+  }
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-// PNG signature: 89 50 4E 47 0D 0A 1A 0A
-const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-for (let i = 0; i < sig.length; i++) {
-  if (bytes[i] !== sig[i]) fail("not a PNG file");
+function main() {
+  const folder = dirname(fileURLToPath(import.meta.url));
+  const image = readFileSync(join(folder, OUT_NAME));
+
+  if (image.length === 0) abort("image is empty");
+  if (image.length > LIMITS.maxBytes) {
+    abort(`image is ${image.length} bytes, over the ${LIMITS.maxBytes} limit`);
+  }
+
+  const { width, height } = pngSize(image);
+  for (const [name, value] of [
+    ["width", width],
+    ["height", height],
+  ]) {
+    if (value <= 0 || value > LIMITS.maxSide) {
+      abort(`${name} of ${value}px is outside 1..${LIMITS.maxSide}`);
+    }
+  }
+
+  mkdirSync(OUT_DIR, { recursive: true });
+  const target = join(OUT_DIR, OUT_NAME);
+  writeFileSync(target, image);
+  console.log(`entry ready: ${target} (${width}x${height}, ${image.length} bytes)`);
 }
 
-// IHDR width/height are big-endian uint32 at offsets 16 and 20.
-const width = bytes.readUInt32BE(16);
-const height = bytes.readUInt32BE(20);
-if (width === 0 || height === 0 || width > MAX_DIM || height > MAX_DIM) {
-  fail("dimensions out of range: " + width + "x" + height);
-}
-
-mkdirSync("/output", { recursive: true });
-writeFileSync("/output/entry.png", bytes);
-console.log("wrote /output/entry.png", width + "x" + height, bytes.length + " bytes");
+main();
